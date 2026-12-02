@@ -1,0 +1,2264 @@
+name: Build S25 Ultra Camera APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Android Project
+        run: |
+          mkdir -p app/src/main/java/com/example/mycamera
+          mkdir -p app/src/main/res/layout
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "S25UltraCam"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.mycamera"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.mycamera"
+                  minSdk = 28
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:name="android.hardware.camera.any" />
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
+              <application
+                  android:label="S25 Ultra Cam"
+                  android:theme="@style/Theme.AppCompat.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/activity_main.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="#000000"
+              android:clipChildren="true">
+
+              <!-- شاشة العرض الكاملة الرئيسية (تُكبّر وتتحرك مع التتبع) -->
+              <TextureView
+                  android:id="@+id/textureView"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent" />
+
+              <!-- شبكة التثليث 3x3 (One UI Grid) -->
+              <LinearLayout
+                  android:id="@+id/gridOverlay"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:orientation="vertical"
+                  android:visibility="gone">
+                  <View android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+                  <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#44FFFFFF" />
+                  <View android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+                  <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#44FFFFFF" />
+                  <View android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+              </LinearLayout>
+
+              <!-- إطار قفل وتتبع العنصر الأصفر (Object Tracking Lock) -->
+              <TextView
+                  android:id="@+id/focusLockBox"
+                  android:layout_width="84dp"
+                  android:layout_height="84dp"
+                  android:gravity="center"
+                  android:text="🔒"
+                  android:textColor="#FFD600"
+                  android:textSize="20sp"
+                  android:visibility="gone" />
+
+              <!-- مستطيل المعاينة الكاملة أعلى اليسار (Zoom Map Mini-Preview) -->
+              <FrameLayout
+                  android:id="@+id/miniMapContainer"
+                  android:layout_width="108dp"
+                  android:layout_height="148dp"
+                  android:layout_gravity="top|left"
+                  android:layout_marginLeft="12dp"
+                  android:layout_marginTop="106dp"
+                  android:background="#CC000000"
+                  android:padding="2dp">
+
+                  <!-- عرض الصورة الكاملة 1.0x بدون زوم -->
+                  <TextureView
+                      android:id="@+id/miniMapTextureView"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent" />
+
+                  <!-- المربع الأبيض الصغير الذي يوضح مكان الزوم داخل الصورة الكاملة -->
+                  <View
+                      android:id="@+id/miniMapZoomBox"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent" />
+
+                  <!-- نقطة صفراء صغيرة داخل البريفيو توضح موقع العنصر المتتبَّع -->
+                  <View
+                      android:id="@+id/miniMapTargetDot"
+                      android:layout_width="8dp"
+                      android:layout_height="8dp"
+                      android:background="#FFD600"
+                      android:visibility="gone" />
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_gravity="bottom|left"
+                      android:background="#88000000"
+                      android:paddingLeft="4dp"
+                      android:paddingRight="4dp"
+                      android:text="1.0x FULL"
+                      android:textColor="#FFFFFF"
+                      android:textSize="9sp" />
+              </FrameLayout>
+
+              <!-- الشريط العلوي: القائمة المنسدلة للكاميرات + إعدادات سريعة -->
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="top"
+                  android:background="#99000000"
+                  android:orientation="vertical"
+                  android:paddingStart="10dp"
+                  android:paddingTop="10dp"
+                  android:paddingEnd="10dp"
+                  android:paddingBottom="6dp">
+
+                  <!-- القائمة المنسدلة لاختيار العدسة وقفلها -->
+                  <LinearLayout
+                      android:id="@+id/dropdownContainer"
+                      android:layout_width="match_parent"
+                      android:layout_height="44dp"
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal"
+                      android:paddingStart="10dp"
+                      android:paddingEnd="10dp">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="📷 "
+                          android:textColor="#FFD600"
+                          android:textSize="15sp" />
+
+                      <Spinner
+                          android:id="@+id/cameraSpinner"
+                          android:layout_width="0dp"
+                          android:layout_height="match_parent"
+                          android:layout_weight="1"
+                          android:popupBackground="#1A1A1A" />
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="🔒 مقفلة"
+                          android:textColor="#4CAF50"
+                          android:textSize="11sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <!-- أزرار التحكم العلوي السريعة -->
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="4dp"
+                      android:gravity="center"
+                      android:orientation="horizontal">
+
+                      <Button
+                          android:id="@+id/btnFlash"
+                          android:layout_width="0dp"
+                          android:layout_height="34dp"
+                          android:layout_weight="1"
+                          android:background="#00000000"
+                          android:text="⚡ إيقاف"
+                          android:textColor="#FFFFFF"
+                          android:textSize="12sp" />
+
+                      <Button
+                          android:id="@+id/btnFormat"
+                          android:layout_width="0dp"
+                          android:layout_height="34dp"
+                          android:layout_weight="1"
+                          android:background="#00000000"
+                          android:text="RAW"
+                          android:textColor="#FFD600"
+                          android:textSize="12sp"
+                          android:textStyle="bold" />
+
+                      <Button
+                          android:id="@+id/btnGrid"
+                          android:layout_width="0dp"
+                          android:layout_height="34dp"
+                          android:layout_weight="1"
+                          android:background="#00000000"
+                          android:text="⊞ شبكة"
+                          android:textColor="#CCCCCC"
+                          android:textSize="12sp" />
+
+                      <TextView
+                          android:id="@+id/tvRecTimer"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:paddingStart="8dp"
+                          android:paddingEnd="8dp"
+                          android:text="● 00:00"
+                          android:textColor="#FF3B30"
+                          android:textSize="13sp"
+                          android:textStyle="bold"
+                          android:visibility="gone" />
+                  </LinearLayout>
+              </LinearLayout>
+
+              <!-- لوحة التحكم السفلية (One UI Pro / Expert RAW Style) -->
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="bottom"
+                  android:background="#CC000000"
+                  android:orientation="vertical"
+                  android:paddingStart="10dp"
+                  android:paddingTop="8dp"
+                  android:paddingEnd="10dp"
+                  android:paddingBottom="14dp">
+
+                  <!-- أزرار الزوم السريعة (0.6x - 100x) -->
+                  <HorizontalScrollView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:scrollbars="none">
+
+                      <LinearLayout
+                          android:id="@+id/zoomPresetsRow"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:gravity="center_vertical"
+                          android:orientation="horizontal" />
+                  </HorizontalScrollView>
+
+                  <!-- سلايدر الزوم الدقيق حتى 100x -->
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="4dp"
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal">
+
+                      <TextView
+                          android:id="@+id/btnZoomOut"
+                          android:layout_width="32dp"
+                          android:layout_height="32dp"
+                          android:gravity="center"
+                          android:text="-"
+                          android:textColor="#FFFFFF"
+                          android:textSize="18sp"
+                          android:textStyle="bold" />
+
+                      <SeekBar
+                          android:id="@+id/zoomSeekBar"
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:max="1000" />
+
+                      <TextView
+                          android:id="@+id/btnZoomIn"
+                          android:layout_width="32dp"
+                          android:layout_height="32dp"
+                          android:gravity="center"
+                          android:text="+"
+                          android:textColor="#FFFFFF"
+                          android:textSize="18sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/tvZoomRatio"
+                          android:layout_width="60dp"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:text="1.0x"
+                          android:textColor="#FFD600"
+                          android:textSize="13sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <!-- السلايدر النشط للإعداد الاحترافي المختار -->
+                  <LinearLayout
+                      android:id="@+id/proSliderContainer"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="4dp"
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal"
+                      android:visibility="gone">
+
+                      <TextView
+                          android:id="@+id/btnProAuto"
+                          android:layout_width="56dp"
+                          android:layout_height="30dp"
+                          android:gravity="center"
+                          android:text="AUTO"
+                          android:textColor="#FFD600"
+                          android:textSize="11sp"
+                          android:textStyle="bold" />
+
+                      <SeekBar
+                          android:id="@+id/proSeekBar"
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:max="100" />
+
+                      <TextView
+                          android:id="@+id/tvProValue"
+                          android:layout_width="74dp"
+                          android:layout_height="wrap_content"
+                          android:gravity="center"
+                          android:text="AUTO"
+                          android:textColor="#FFFFFF"
+                          android:textSize="12sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <!-- أزرار التحكم الاحترافي (ISO | SPEED | EV | FOCUS | WB) -->
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="6dp"
+                      android:gravity="center"
+                      android:orientation="horizontal">
+
+                      <TextView
+                          android:id="@+id/tabIso"
+                          android:layout_width="0dp"
+                          android:layout_height="40dp"
+                          android:layout_weight="1"
+                          android:gravity="center"
+                          android:text="ISO\nAUTO"
+                          android:textColor="#FFFFFF"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tabSpeed"
+                          android:layout_width="0dp"
+                          android:layout_height="40dp"
+                          android:layout_weight="1"
+                          android:gravity="center"
+                          android:text="SPEED\nAUTO"
+                          android:textColor="#FFFFFF"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tabEv"
+                          android:layout_width="0dp"
+                          android:layout_height="40dp"
+                          android:layout_weight="1"
+                          android:gravity="center"
+                          android:text="EV\n0.0"
+                          android:textColor="#FFFFFF"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tabFocus"
+                          android:layout_width="0dp"
+                          android:layout_height="40dp"
+                          android:layout_weight="1"
+                          android:gravity="center"
+                          android:text="FOCUS\nAF"
+                          android:textColor="#FFFFFF"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tabWb"
+                          android:layout_width="0dp"
+                          android:layout_height="40dp"
+                          android:layout_weight="1"
+                          android:gravity="center"
+                          android:text="WB\nAUTO"
+                          android:textColor="#FFFFFF"
+                          android:textSize="11sp" />
+                  </LinearLayout>
+
+                  <!-- شريط أوضاع الكاميرا (صورة | احترافي RAW | فيديو) -->
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="8dp"
+                      android:gravity="center"
+                      android:orientation="horizontal">
+
+                      <TextView
+                          android:id="@+id/modePhoto"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:padding="8dp"
+                          android:text="صورة"
+                          android:textColor="#AAAAAA"
+                          android:textSize="13sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/modeProRaw"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="16dp"
+                          android:padding="8dp"
+                          android:text="احترافي RAW"
+                          android:textColor="#FFD600"
+                          android:textSize="14sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/modeVideo"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="16dp"
+                          android:padding="8dp"
+                          android:text="فيديو"
+                          android:textColor="#AAAAAA"
+                          android:textSize="13sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <!-- صف زر التصوير الدائري الكبير + معاينة آخر صورة -->
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="8dp"
+                      android:gravity="center"
+                      android:orientation="horizontal">
+
+                      <ImageView
+                          android:id="@+id/ivGalleryThumb"
+                          android:layout_width="48dp"
+                          android:layout_height="48dp"
+                          android:background="#222222"
+                          android:scaleType="centerCrop" />
+
+                      <View
+                          android:layout_width="44dp"
+                          android:layout_height="1dp" />
+
+                      <FrameLayout
+                          android:id="@+id/btnShutterOuter"
+                          android:layout_width="74dp"
+                          android:layout_height="74dp"
+                          android:padding="5dp">
+
+                          <View
+                              android:id="@+id/btnShutterInner"
+                              android:layout_width="match_parent"
+                              android:layout_height="match_parent" />
+                      </FrameLayout>
+
+                      <View
+                          android:layout_width="44dp"
+                          android:layout_height="1dp" />
+
+                      <TextView
+                          android:id="@+id/btnReset"
+                          android:layout_width="48dp"
+                          android:layout_height="48dp"
+                          android:gravity="center"
+                          android:text="1x"
+                          android:textColor="#FFFFFF"
+                          android:textSize="13sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/mycamera/MainActivity.kt
+          package com.example.mycamera
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.content.ContentValues
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.*
+          import android.graphics.drawable.GradientDrawable
+          import android.hardware.camera2.*
+          import android.hardware.camera2.params.MeteringRectangle
+          import android.hardware.camera2.params.OutputConfiguration
+          import android.hardware.camera2.params.SessionConfiguration
+          import android.hardware.camera2.params.StreamConfigurationMap
+          import android.media.*
+          import android.net.Uri
+          import android.os.*
+          import android.provider.MediaStore
+          import android.util.Size
+          import android.view.*
+          import android.widget.*
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.content.ContextCompat
+          import java.io.ByteArrayOutputStream
+          import java.io.File
+          import java.io.FileInputStream
+          import java.io.FileOutputStream
+          import java.util.concurrent.Executors
+          import kotlin.math.abs
+          import kotlin.math.hypot
+          import kotlin.math.max
+          import kotlin.math.sqrt
+
+          class MainActivity : AppCompatActivity() {
+
+              data class LensOption(
+                  val logicalId: String,
+                  val physicalId: String?,
+                  val label: String,
+                  val supportsRaw: Boolean
+              )
+
+              enum class CameraMode { PHOTO, PRO_RAW, VIDEO }
+              enum class ProParam { NONE, ISO, SPEED, EV, FOCUS, WB }
+
+              private lateinit var textureView: TextureView
+              private lateinit var miniMapContainer: FrameLayout
+              private lateinit var miniMapTextureView: TextureView
+              private lateinit var miniMapZoomBox: View
+              private lateinit var miniMapTargetDot: View
+
+              private lateinit var gridOverlay: LinearLayout
+              private lateinit var focusLockBox: TextView
+              private lateinit var dropdownContainer: LinearLayout
+              private lateinit var cameraSpinner: Spinner
+              private lateinit var btnFlash: Button
+              private lateinit var btnFormat: Button
+              private lateinit var btnGrid: Button
+              private lateinit var tvRecTimer: TextView
+
+              private lateinit var zoomPresetsRow: LinearLayout
+              private lateinit var zoomSeekBar: SeekBar
+              private lateinit var tvZoomRatio: TextView
+
+              private lateinit var proSliderContainer: LinearLayout
+              private lateinit var btnProAuto: TextView
+              private lateinit var proSeekBar: SeekBar
+              private lateinit var tvProValue: TextView
+
+              private lateinit var tabIso: TextView
+              private lateinit var tabSpeed: TextView
+              private lateinit var tabEv: TextView
+              private lateinit var tabFocus: TextView
+              private lateinit var tabWb: TextView
+
+              private lateinit var modePhoto: TextView
+              private lateinit var modeProRaw: TextView
+              private lateinit var modeVideo: TextView
+
+              private lateinit var ivGalleryThumb: ImageView
+              private lateinit var btnShutterOuter: FrameLayout
+              private lateinit var btnShutterInner: View
+              private lateinit var btnReset: TextView
+
+              private lateinit var cameraManager: CameraManager
+              private val lensOptions = mutableListOf<LensOption>()
+              private var selectedLens: LensOption? = null
+
+              private var cameraDevice: CameraDevice? = null
+              private var captureSession: CameraCaptureSession? = null
+              private var previewRequestBuilder: CaptureRequest.Builder? = null
+              private var imageReader: ImageReader? = null
+              private var mediaRecorder: MediaRecorder? = null
+              private var tempVideoFile: File? = null
+              private var isRecordingVideo = false
+              private var recordingStartMs = 0L
+
+              private var activeCharacteristics: CameraCharacteristics? = null
+              private var backgroundThread: HandlerThread? = null
+              private var backgroundHandler: Handler? = null
+              private val mainHandler = Handler(Looper.getMainLooper())
+
+              private var previewSize: Size = Size(1920, 1080)
+              private var miniPreviewSize: Size = Size(640, 480)
+              private var videoSize: Size = Size(1920, 1080)
+              private var currentMode = CameraMode.PRO_RAW
+              private var activeProParam = ProParam.NONE
+
+              private var isRawSupported = false
+              private var useRawFormat = true
+              private var hasFlash = false
+              private var flashMode = 0 // 0: OFF, 1: ON, 2: TORCH
+
+              // إعدادات التركيز وقفل العنصر والتتبع البصري
+              private var minFocusDistance = 0f
+              private var isManualFocus = false
+              private var manualFocusDistance = 0f
+              private var isFocusLocked = false
+              private var lockedMeteringRect: MeteringRectangle? = null
+
+              // إحداثيات العنصر المتتبَّع داخل الصورة الكاملة (0.0 .. 1.0)
+              private var trackedTargetNormX = 0.5f
+              private var trackedTargetNormY = 0.5f
+              private var targetTemplateGray: IntArray? = null
+              private val trackW = 120
+              private val trackH = 160
+              private val patchRadius = 8 // 17x17 template
+              private var isTrackingFrameBusy = false
+              private var lastAfUpdateMs = 0L
+
+              // إعدادات الزوم وموضع نافذة الزوم داخل الصورة الكاملة (0.0 .. 1.0)
+              private var maxHardwareZoom = 1.0f
+              private var currentZoom = 1.0f
+              private val maxVirtualZoom = 100.0f
+              private var zoomCenterX = 0.5f
+              private var zoomCenterY = 0.5f
+              private lateinit var scaleDetector: ScaleGestureDetector
+
+              // متغيرات السحب باللمس
+              private var downX = 0f
+              private var downY = 0f
+              private var lastPanX = 0f
+              private var lastPanY = 0f
+              private var isDraggingPan = false
+
+              // إعدادات Pro (ISO / Shutter / EV / WB)
+              private var isManualIso = false
+              private var manualIso = 100
+              private var minIso = 50
+              private var maxIso = 3200
+
+              private var isManualSpeed = false
+              private var manualShutterNs = 10_000_000L
+              private var minShutterNs = 250_000L
+              private var maxShutterNs = 1_000_000_000L
+
+              private var minEvIndex = 0
+              private var maxEvIndex = 0
+              private var currentEvIndex = 0
+
+              private var wbIndex = 0
+              private val wbModes = listOf(
+                  CaptureRequest.CONTROL_AWB_MODE_AUTO,
+                  CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT,
+                  CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
+                  CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT,
+                  CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT
+              )
+              private val wbLabels = listOf("AUTO", "5500K", "6500K", "3200K", "4000K")
+
+              // مزامنة RAW
+              private val captureLock = Any()
+              private var pendingRawImage: Image? = null
+              private var pendingCaptureResult: TotalCaptureResult? = null
+              private var lastSavedUri: Uri? = null
+
+              private val timerRunnable = object : Runnable {
+                  override fun run() {
+                      if (isRecordingVideo) {
+                          val sec = ((SystemClock.elapsedRealtime() - recordingStartMs) / 1000).toInt()
+                          tvRecTimer.text = String.format("● %02d:%02d", sec / 60, sec % 60)
+                          mainHandler.postDelayed(this, 500)
+                      }
+                  }
+              }
+
+              // حلقة التتبع المستمر للعنصر المقفول أثناء الزوم
+              private val objectTrackerRunnable = object : Runnable {
+                  override fun run() {
+                      if (isFocusLocked && targetTemplateGray != null && !isTrackingFrameBusy) {
+                          trackLockedObjectInFullFrame()
+                      }
+                      if (isFocusLocked) {
+                          mainHandler.postDelayed(this, 55)
+                      }
+                  }
+              }
+
+              private val permissionLauncher =
+                  registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { perms ->
+                      if (perms[Manifest.permission.CAMERA] == true) {
+                          discoverAllHardwareLenses()
+                      } else {
+                          Toast.makeText(this, "يرجى السماح بصلاحية الكاميرا", Toast.LENGTH_LONG).show()
+                      }
+                  }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                  bindViews()
+                  styleOneUiElements()
+                  setupZoomPresets()
+                  setupControls()
+                  setupGesturesAndTapLock()
+                  setupMiniMapTouch()
+
+                  val perms = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                  if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                      perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                  }
+
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                      discoverAllHardwareLenses()
+                  } else {
+                      permissionLauncher.launch(perms.toTypedArray())
+                  }
+              }
+
+              private fun bindViews() {
+                  textureView = findViewById(R.id.textureView)
+                  miniMapContainer = findViewById(R.id.miniMapContainer)
+                  miniMapTextureView = findViewById(R.id.miniMapTextureView)
+                  miniMapZoomBox = findViewById(R.id.miniMapZoomBox)
+                  miniMapTargetDot = findViewById(R.id.miniMapTargetDot)
+                  gridOverlay = findViewById(R.id.gridOverlay)
+                  focusLockBox = findViewById(R.id.focusLockBox)
+                  dropdownContainer = findViewById(R.id.dropdownContainer)
+                  cameraSpinner = findViewById(R.id.cameraSpinner)
+                  btnFlash = findViewById(R.id.btnFlash)
+                  btnFormat = findViewById(R.id.btnFormat)
+                  btnGrid = findViewById(R.id.btnGrid)
+                  tvRecTimer = findViewById(R.id.tvRecTimer)
+                  zoomPresetsRow = findViewById(R.id.zoomPresetsRow)
+                  zoomSeekBar = findViewById(R.id.zoomSeekBar)
+                  tvZoomRatio = findViewById(R.id.tvZoomRatio)
+                  proSliderContainer = findViewById(R.id.proSliderContainer)
+                  btnProAuto = findViewById(R.id.btnProAuto)
+                  proSeekBar = findViewById(R.id.proSeekBar)
+                  tvProValue = findViewById(R.id.tvProValue)
+                  tabIso = findViewById(R.id.tabIso)
+                  tabSpeed = findViewById(R.id.tabSpeed)
+                  tabEv = findViewById(R.id.tabEv)
+                  tabFocus = findViewById(R.id.tabFocus)
+                  tabWb = findViewById(R.id.tabWb)
+                  modePhoto = findViewById(R.id.modePhoto)
+                  modeProRaw = findViewById(R.id.modeProRaw)
+                  modeVideo = findViewById(R.id.modeVideo)
+                  ivGalleryThumb = findViewById(R.id.ivGalleryThumb)
+                  btnShutterOuter = findViewById(R.id.btnShutterOuter)
+                  btnShutterInner = findViewById(R.id.btnShutterInner)
+                  btnReset = findViewById(R.id.btnReset)
+              }
+
+              private fun styleOneUiElements() {
+                  dropdownContainer.background = GradientDrawable().apply {
+                      setColor(Color.parseColor("#222222"))
+                      cornerRadius = 24f
+                      setStroke(2, Color.parseColor("#55FFD600"))
+                  }
+
+                  // إطار مستطيل المعاينة الكاملة أعلى اليسار
+                  miniMapContainer.background = GradientDrawable().apply {
+                      setColor(Color.parseColor("#CC000000"))
+                      cornerRadius = 10f
+                      setStroke(3, Color.parseColor("#88FFFFFF"))
+                  }
+
+                  // المربع الأبيض الصغير داخل البريفيو الذي يحدد منطقة الزوم
+                  miniMapZoomBox.background = GradientDrawable().apply {
+                      setColor(Color.parseColor("#22FFFFFF"))
+                      setStroke(4, Color.WHITE)
+                  }
+
+                  // نقطة العنصر المقفول داخل البريفيو الصغير
+                  miniMapTargetDot.background = GradientDrawable().apply {
+                      shape = GradientDrawable.OVAL
+                      setColor(Color.parseColor("#FFD600"))
+                  }
+
+                  // إطار قفل العنصر الأصفر على الشاشة الكبيرة
+                  focusLockBox.background = GradientDrawable().apply {
+                      shape = GradientDrawable.RECTANGLE
+                      cornerRadius = 16f
+                      setColor(Color.parseColor("#22FFD600"))
+                      setStroke(5, Color.parseColor("#FFD600"))
+                  }
+
+                  btnProAuto.background = GradientDrawable().apply {
+                      setColor(Color.parseColor("#2A2A2A"))
+                      cornerRadius = 16f
+                      setStroke(2, Color.parseColor("#FFD600"))
+                  }
+
+                  btnReset.background = GradientDrawable().apply {
+                      shape = GradientDrawable.OVAL
+                      setColor(Color.parseColor("#2A2A2A"))
+                  }
+
+                  updateShutterAppearance()
+              }
+
+              private fun updateShutterAppearance() {
+                  btnShutterOuter.background = GradientDrawable().apply {
+                      shape = GradientDrawable.OVAL
+                      setColor(Color.TRANSPARENT)
+                      setStroke(6, Color.WHITE)
+                  }
+
+                  btnShutterInner.background = GradientDrawable().apply {
+                      if (currentMode == CameraMode.VIDEO) {
+                          if (isRecordingVideo) {
+                              shape = GradientDrawable.RECTANGLE
+                              cornerRadius = 14f
+                              setColor(Color.parseColor("#FF3B30"))
+                          } else {
+                              shape = GradientDrawable.OVAL
+                              setColor(Color.parseColor("#FF3B30"))
+                          }
+                      } else {
+                          shape = GradientDrawable.OVAL
+                          setColor(if (currentMode == CameraMode.PRO_RAW) Color.parseColor("#FFD600") else Color.WHITE)
+                      }
+                  }
+              }
+
+              private fun setupZoomPresets() {
+                  val presets = listOf(0.6f, 1.0f, 2.0f, 3.0f, 5.0f, 10.0f, 30.0f, 100.0f)
+                  for (ratio in presets) {
+                      val pill = TextView(this).apply {
+                          text = if (ratio < 1f) String.format("%.1fx", ratio) else "${ratio.toInt()}x"
+                          setTextColor(Color.WHITE)
+                          textSize = 11f
+                          gravity = Gravity.CENTER
+                          setPadding(22, 10, 22, 10)
+                          background = GradientDrawable().apply {
+                              setColor(Color.parseColor("#262626"))
+                              cornerRadius = 30f
+                          }
+                          val lp = LinearLayout.LayoutParams(
+                              LinearLayout.LayoutParams.WRAP_CONTENT,
+                              LinearLayout.LayoutParams.WRAP_CONTENT
+                          )
+                          lp.marginEnd = 12
+                          layoutParams = lp
+                          setOnClickListener { applyLockedLensZoom(ratio) }
+                      }
+                      zoomPresetsRow.addView(pill)
+                  }
+              }
+
+              private fun discoverAllHardwareLenses() {
+                  lensOptions.clear()
+                  val directIds = cameraManager.cameraIdList.toSet()
+
+                  for (id in directIds) {
+                      val chars = cameraManager.getCameraCharacteristics(id)
+                      lensOptions.add(buildLensOption(logicalId = id, physicalId = null, chars = chars))
+                  }
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                      val seenPhysical = directIds.toMutableSet()
+                      for (logicalId in directIds) {
+                          val logicalChars = cameraManager.getCameraCharacteristics(logicalId)
+                          for (physId in logicalChars.physicalCameraIds) {
+                              if (seenPhysical.add(physId)) {
+                                  try {
+                                      val physChars = cameraManager.getCameraCharacteristics(physId)
+                                      lensOptions.add(buildLensOption(logicalId = logicalId, physicalId = physId, chars = physChars))
+                                  } catch (_: Exception) {
+                                  }
+                              }
+                          }
+                      }
+                  }
+
+                  val labels = lensOptions.map { it.label }
+                  val adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels) {
+                      override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                          val v = super.getView(position, convertView, parent) as TextView
+                          v.setTextColor(Color.WHITE)
+                          v.textSize = 13f
+                          return v
+                      }
+                      override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                          val v = super.getDropDownView(position, convertView, parent) as TextView
+                          v.setTextColor(Color.WHITE)
+                          v.setBackgroundColor(Color.parseColor("#1C1C1C"))
+                          v.setPadding(28, 28, 28, 28)
+                          v.textSize = 14f
+                          return v
+                      }
+                  }
+                  cameraSpinner.adapter = adapter
+
+                  cameraSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                      override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                          if (isRecordingVideo) stopVideoRecording()
+                          selectedLens = lensOptions[position]
+                          if (textureView.isAvailable) {
+                              openLockedLens(selectedLens!!)
+                          }
+                      }
+                      override fun onNothingSelected(parent: AdapterView<*>?) {}
+                  }
+              }
+
+              private fun buildLensOption(logicalId: String, physicalId: String?, chars: CameraCharacteristics): LensOption {
+                  val displayId = physicalId ?: logicalId
+                  val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                  val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+                  val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                  val aperture = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull()
+                  val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+                  val rawCapable = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)
+
+                  val roleName = if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                      "كاميرا أمامية سيلفي"
+                  } else if (focal != null && sensorSize != null && sensorSize.width > 0f && sensorSize.height > 0f) {
+                      val diag = sqrt(sensorSize.width * sensorSize.width + sensorSize.height * sensorSize.height)
+                      val eq35 = focal * (43.27f / diag)
+                      when {
+                          eq35 < 18f -> "عدسة 0.6x فائقة الاتساع"
+                          eq35 <= 35f -> "عدسة 1x الرئيسية"
+                          eq35 <= 85f -> "عدسة 3x تقريب بصري"
+                          else -> "عدسة 5x بيريسكوب"
+                      }
+                  } else {
+                      "عدسة خلفية"
+                  }
+
+                  val apText = if (aperture != null) " f/$aperture" else ""
+                  val rawBadge = if (rawCapable) " [RAW]" else ""
+                  val label = "$roleName (ID:$displayId$apText)$rawBadge"
+                  return LensOption(logicalId, physicalId, label, rawCapable)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  startBackgroundThread()
+                  if (textureView.isAvailable && selectedLens != null) {
+                      openLockedLens(selectedLens!!)
+                  } else {
+                      textureView.surfaceTextureListener = surfaceTextureListener
+                  }
+              }
+
+              override fun onPause() {
+                  if (isRecordingVideo) stopVideoRecording()
+                  unlockFocus()
+                  closeCamera()
+                  stopBackgroundThread()
+                  super.onPause()
+              }
+
+              private fun startBackgroundThread() {
+                  backgroundThread = HandlerThread("S25UltraCamBg").also { it.start() }
+                  backgroundHandler = Handler(backgroundThread!!.looper)
+              }
+
+              private fun stopBackgroundThread() {
+                  backgroundThread?.quitSafely()
+                  try {
+                      backgroundThread?.join()
+                      backgroundThread = null
+                      backgroundHandler = null
+                  } catch (_: InterruptedException) {
+                  }
+              }
+
+              private val surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                  override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                      selectedLens?.let { openLockedLens(it) }
+                  }
+                  override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                      applyMainZoomAndPanTransform()
+                  }
+                  override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
+                  override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+              }
+
+              @SuppressLint("MissingPermission")
+              private fun openLockedLens(lens: LensOption) {
+                  closeCamera()
+                  try {
+                      val targetCharId = lens.physicalId ?: lens.logicalId
+                      val chars = cameraManager.getCameraCharacteristics(targetCharId)
+                      activeCharacteristics = chars
+
+                      val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+                      val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
+                      isRawSupported = lens.supportsRaw && !rawSizes.isNullOrEmpty()
+
+                      if (currentMode == CameraMode.PRO_RAW && isRawSupported) {
+                          useRawFormat = true
+                          btnFormat.text = "RAW (.DNG)"
+                          btnFormat.setTextColor(Color.parseColor("#FFD600"))
+                      } else {
+                          useRawFormat = false
+                          btnFormat.text = if (isRawSupported) "JPEG" else "JPEG فقط"
+                          btnFormat.setTextColor(Color.WHITE)
+                      }
+
+                      minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+                      maxHardwareZoom = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f).coerceAtLeast(1.0f)
+
+                      val isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                      if (isoRange != null) {
+                          minIso = isoRange.lower
+                          maxIso = isoRange.upper
+                      }
+
+                      val expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                      if (expRange != null) {
+                          minShutterNs = expRange.lower
+                          maxShutterNs = expRange.upper.coerceAtMost(2_000_000_000L)
+                      }
+
+                      val evRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+                      if (evRange != null) {
+                          minEvIndex = evRange.lower
+                          maxEvIndex = evRange.upper
+                      }
+
+                      hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                      flashMode = 0
+                      btnFlash.isEnabled = hasFlash
+                      btnFlash.text = "⚡ إيقاف"
+
+                      // إعادة ضبط القفل والزوم عند تبديل العدسة
+                      unlockFocus()
+                      currentZoom = 1.0f
+                      zoomCenterX = 0.5f
+                      zoomCenterY = 0.5f
+                      zoomSeekBar.progress = 0
+                      tvZoomRatio.text = "1.0x"
+
+                      setupImageReaderAndSizes(map)
+                      applyMainZoomAndPanTransform()
+                      configureMiniMapTransform()
+                      updateMiniMapZoomBox()
+
+                      cameraManager.openCamera(lens.logicalId, object : CameraDevice.StateCallback() {
+                          override fun onOpened(camera: CameraDevice) {
+                              cameraDevice = camera
+                              createLockedPreviewSession(lens.physicalId)
+                          }
+                          override fun onDisconnected(camera: CameraDevice) {
+                              camera.close()
+                              cameraDevice = null
+                          }
+                          override fun onError(camera: CameraDevice, error: Int) {
+                              camera.close()
+                              cameraDevice = null
+                          }
+                      }, backgroundHandler)
+
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "خطأ في فتح العدسة: ${e.message}", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun setupImageReaderAndSizes(map: StreamConfigurationMap) {
+                  imageReader?.close()
+
+                  val captureFormat = if (useRawFormat && isRawSupported) ImageFormat.RAW_SENSOR else ImageFormat.JPEG
+                  val outputSizes = map.getOutputSizes(captureFormat)
+                  val largestCapture = outputSizes.maxByOrNull { it.width * it.height } ?: Size(1920, 1080)
+
+                  imageReader = ImageReader.newInstance(largestCapture.width, largestCapture.height, captureFormat, 2).apply {
+                      setOnImageAvailableListener({ reader ->
+                          val image = reader.acquireNextImage() ?: return@setOnImageAvailableListener
+                          if (image.format == ImageFormat.RAW_SENSOR) {
+                              var readyResult: TotalCaptureResult? = null
+                              synchronized(captureLock) {
+                                  if (pendingCaptureResult != null) {
+                                      readyResult = pendingCaptureResult
+                                      pendingCaptureResult = null
+                                  } else {
+                                      pendingRawImage?.close()
+                                      pendingRawImage = image
+                                  }
+                              }
+                              readyResult?.let { saveRawDngImage(image, it) }
+                          } else {
+                              saveJpegImage(image)
+                          }
+                      }, backgroundHandler)
+                  }
+
+                  val previewChoices = map.getOutputSizes(SurfaceTexture::class.java)
+                  previewSize = previewChoices
+                      .filter { it.width <= 1920 && it.height <= 1080 }
+                      .maxByOrNull { it.width * it.height }
+                      ?: previewChoices.first()
+
+                  miniPreviewSize = previewChoices
+                      .filter { it.width <= 640 && it.height <= 480 }
+                      .maxByOrNull { it.width * it.height }
+                      ?: previewChoices.last()
+
+                  val videoChoices = map.getOutputSizes(MediaRecorder::class.java)
+                  videoSize = videoChoices
+                      ?.filter { it.width <= 1920 && it.height <= 1080 }
+                      ?.maxByOrNull { it.width * it.height }
+                      ?: Size(1920, 1080)
+              }
+
+              // تطبيق الزوم وموقع النافذة على الشاشة الرئيسية مع بقاء البريفيو الصغير 1.0x كاملاً
+              private fun applyMainZoomAndPanTransform() {
+                  val viewWidth = textureView.width
+                  val viewHeight = textureView.height
+                  if (viewWidth == 0 || viewHeight == 0) return
+
+                  val halfW = 0.5f / currentZoom
+                  val halfH = 0.5f / currentZoom
+                  zoomCenterX = zoomCenterX.coerceIn(halfW, 1.0f - halfW)
+                  zoomCenterY = zoomCenterY.coerceIn(halfH, 1.0f - halfH)
+
+                  val matrix = Matrix()
+                  val viewRect = RectF(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
+                  val bufferRect = RectF(0f, 0f, previewSize.height.toFloat(), previewSize.width.toFloat())
+                  val centerX = viewRect.centerX()
+                  val centerY = viewRect.centerY()
+                  bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
+                  matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
+                  val baseScale = max(viewHeight.toFloat() / previewSize.width, viewWidth.toFloat() / previewSize.height)
+                  matrix.postScale(baseScale, baseScale, centerX, centerY)
+
+                  // تطبيق الزوم وإزاحة مركز المشاهدة المختار
+                  matrix.postTranslate(-zoomCenterX * viewWidth, -zoomCenterY * viewHeight)
+                  matrix.postScale(currentZoom, currentZoom)
+                  matrix.postTranslate(centerX, centerY)
+
+                  textureView.setTransform(matrix)
+                  updateMiniMapZoomBox()
+                  updateTrackingReticlePositions()
+              }
+
+              private fun configureMiniMapTransform() {
+                  val mapW = miniMapTextureView.width
+                  val mapH = miniMapTextureView.height
+                  if (mapW == 0 || mapH == 0) return
+
+                  val matrix = Matrix()
+                  val viewRect = RectF(0f, 0f, mapW.toFloat(), mapH.toFloat())
+                  val bufferRect = RectF(0f, 0f, miniPreviewSize.height.toFloat(), miniPreviewSize.width.toFloat())
+                  val cx = viewRect.centerX()
+                  val cy = viewRect.centerY()
+                  bufferRect.offset(cx - bufferRect.centerX(), cy - bufferRect.centerY())
+                  matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
+                  val scale = max(mapH.toFloat() / miniPreviewSize.width, mapW.toFloat() / miniPreviewSize.height)
+                  matrix.postScale(scale, scale, cx, cy)
+                  miniMapTextureView.setTransform(matrix)
+              }
+
+              // تحديث حجم ومكان المربع الأبيض الصغير داخل مستطيل المعاينة أعلى اليسار
+              private fun updateMiniMapZoomBox() {
+                  val mapW = miniMapTextureView.width.toFloat()
+                  val mapH = miniMapTextureView.height.toFloat()
+                  if (mapW <= 0f || mapH <= 0f) return
+
+                  val boxW = (mapW / currentZoom).coerceIn(14f, mapW)
+                  val boxH = (mapH / currentZoom).coerceIn(18f, mapH)
+
+                  val lp = miniMapZoomBox.layoutParams as FrameLayout.LayoutParams
+                  lp.width = boxW.toInt()
+                  lp.height = boxH.toInt()
+                  miniMapZoomBox.layoutParams = lp
+
+                  val left = ((zoomCenterX * mapW) - (boxW / 2f)).coerceIn(0f, mapW - boxW)
+                  val top = ((zoomCenterY * mapH) - (boxH / 2f)).coerceIn(0f, mapH - boxH)
+                  miniMapZoomBox.x = left
+                  miniMapZoomBox.y = top
+              }
+
+              private fun createLockedPreviewSession(physicalId: String?) {
+                  val device = cameraDevice ?: return
+                  val reader = imageReader ?: return
+                  val mainTexture = textureView.surfaceTexture ?: return
+
+                  mainTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
+                  val mainPreviewSurface = Surface(mainTexture)
+
+                  val miniTexture = miniMapTextureView.surfaceTexture
+                  val miniPreviewSurface = if (miniTexture != null) {
+                      miniTexture.setDefaultBufferSize(miniPreviewSize.width, miniPreviewSize.height)
+                      Surface(miniTexture)
+                  } else null
+
+                  previewRequestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                      addTarget(mainPreviewSurface)
+                      if (miniPreviewSurface != null) addTarget(miniPreviewSurface)
+                  }
+
+                  val stateCallback = object : CameraCaptureSession.StateCallback() {
+                      override fun onConfigured(session: CameraCaptureSession) {
+                          if (cameraDevice == null) return
+                          captureSession = session
+                          runOnUiThread {
+                              configureMiniMapTransform()
+                              applyMainZoomAndPanTransform()
+                          }
+                          updatePreview()
+                      }
+                      override fun onConfigureFailed(session: CameraCaptureSession) {
+                          // محاولة بديلة بدون بث المعاينة الثاني إذا كانت العدسة لا تدعم 3 مخارج متزامنة
+                          if (miniPreviewSurface != null) {
+                              createFallbackTwoSurfaceSession(device, mainPreviewSurface, reader.surface, physicalId)
+                          }
+                      }
+                  }
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && physicalId != null) {
+                      try {
+                          val configs = mutableListOf(
+                              OutputConfiguration(mainPreviewSurface).apply { setPhysicalCameraId(physicalId) },
+                              OutputConfiguration(reader.surface).apply { setPhysicalCameraId(physicalId) }
+                          )
+                          if (miniPreviewSurface != null) {
+                              configs.add(OutputConfiguration(miniPreviewSurface).apply { setPhysicalCameraId(physicalId) })
+                          }
+                          val sessionConfig = SessionConfiguration(
+                              SessionConfiguration.SESSION_REGULAR,
+                              configs,
+                              Executors.newSingleThreadExecutor(),
+                              stateCallback
+                          )
+                          device.createCaptureSession(sessionConfig)
+                          return
+                      } catch (_: Exception) {
+                      }
+                  }
+
+                  val targets = mutableListOf(mainPreviewSurface, reader.surface)
+                  if (miniPreviewSurface != null) targets.add(miniPreviewSurface)
+                  @Suppress("DEPRECATION")
+                  device.createCaptureSession(targets, stateCallback, backgroundHandler)
+              }
+
+              private fun createFallbackTwoSurfaceSession(
+                  device: CameraDevice,
+                  mainSurface: Surface,
+                  captureSurface: Surface,
+                  physicalId: String?
+              ) {
+                  previewRequestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                      addTarget(mainSurface)
+                  }
+                  val cb = object : CameraCaptureSession.StateCallback() {
+                      override fun onConfigured(session: CameraCaptureSession) {
+                          if (cameraDevice == null) return
+                          captureSession = session
+                          updatePreview()
+                      }
+                      override fun onConfigureFailed(session: CameraCaptureSession) {}
+                  }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && physicalId != null) {
+                      val configs = listOf(
+                          OutputConfiguration(mainSurface).apply { setPhysicalCameraId(physicalId) },
+                          OutputConfiguration(captureSurface).apply { setPhysicalCameraId(physicalId) }
+                      )
+                      device.createCaptureSession(
+                          SessionConfiguration(SessionConfiguration.SESSION_REGULAR, configs, Executors.newSingleThreadExecutor(), cb)
+                      )
+                  } else {
+                      @Suppress("DEPRECATION")
+                      device.createCaptureSession(listOf(mainSurface, captureSurface), cb, backgroundHandler)
+                  }
+              }
+
+              private fun applyAllCameraParameters(builder: CaptureRequest.Builder, isCapture: Boolean) {
+                  val chars = activeCharacteristics
+
+                  // نبقي المعاينة 1.0x كاملة في المستشعر ليظل البريفيو العلوي كاملاً، ونطبق قص المستشعر عند التقاط الصور
+                  val activeArray = chars?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                  if (activeArray != null) {
+                      if (isCapture && !useRawFormat && currentZoom > 1.01f) {
+                          val hwZoom = currentZoom.coerceIn(1.0f, maxHardwareZoom)
+                          val cx = (zoomCenterX * activeArray.width()).toInt()
+                          val cy = (zoomCenterY * activeArray.height()).toInt()
+                          val dx = (0.5f * activeArray.width() / hwZoom).toInt()
+                          val dy = (0.5f * activeArray.height() / hwZoom).toInt()
+                          val left = (cx - dx).coerceIn(0, activeArray.width() - 2)
+                          val top = (cy - dy).coerceIn(0, activeArray.height() - 2)
+                          val right = (cx + dx).coerceIn(left + 2, activeArray.width())
+                          val bottom = (cy + dy).coerceIn(top + 2, activeArray.height())
+                          builder.set(CaptureRequest.SCALER_CROP_REGION, Rect(left, top, right, bottom))
+                      } else {
+                          builder.set(CaptureRequest.SCALER_CROP_REGION, activeArray)
+                      }
+                  }
+
+                  // التركيز (MF / AF Locked + Tracked / AF Continuous)
+                  if (isManualFocus) {
+                      builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                      builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, manualFocusDistance)
+                  } else if (isFocusLocked) {
+                      builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                      lockedMeteringRect?.let {
+                          builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
+                          builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(it))
+                      }
+                      builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+                  } else {
+                      builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                      builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
+                  }
+
+                  // إعدادات Pro (ISO / Shutter / EV)
+                  if (isManualIso || isManualSpeed) {
+                      builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                      val isoToApply = if (isManualIso) manualIso else 200.coerceIn(minIso, maxIso)
+                      val shutterToApply = if (isManualSpeed) manualShutterNs else 16_666_666L.coerceIn(minShutterNs, maxShutterNs)
+                      builder.set(CaptureRequest.SENSOR_SENSITIVITY, isoToApply)
+                      builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, shutterToApply)
+                  } else {
+                      when (flashMode) {
+                          0 -> {
+                              builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                              builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+                          }
+                          1 -> {
+                              builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH)
+                              builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+                          }
+                          2 -> {
+                              builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                              builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+                          }
+                      }
+                      builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentEvIndex)
+                  }
+
+                  builder.set(CaptureRequest.CONTROL_AWB_MODE, wbModes[wbIndex])
+
+                  if (isCapture && !useRawFormat) {
+                      builder.set(CaptureRequest.JPEG_QUALITY, 100.toByte())
+                  }
+              }
+
+              private fun updatePreview() {
+                  val session = captureSession ?: return
+                  val builder = previewRequestBuilder ?: return
+                  try {
+                      applyAllCameraParameters(builder, isCapture = false)
+                      session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun captureStillPicture() {
+                  val device = cameraDevice ?: return
+                  val session = captureSession ?: return
+                  val reader = imageReader ?: return
+
+                  try {
+                      val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                          addTarget(reader.surface)
+                      }
+                      applyAllCameraParameters(captureBuilder, isCapture = true)
+
+                      if (!useRawFormat) {
+                          captureBuilder.set(CaptureRequest.JPEG_ORIENTATION, getJpegOrientation())
+                      }
+
+                      session.capture(
+                          captureBuilder.build(),
+                          object : CameraCaptureSession.CaptureCallback() {
+                              override fun onCaptureCompleted(
+                                  session: CameraCaptureSession,
+                                  request: CaptureRequest,
+                                  result: TotalCaptureResult
+                              ) {
+                                  if (useRawFormat && isRawSupported) {
+                                      var readyImage: Image? = null
+                                      synchronized(captureLock) {
+                                          if (pendingRawImage != null) {
+                                              readyImage = pendingRawImage
+                                              pendingRawImage = null
+                                          } else {
+                                              pendingCaptureResult = result
+                                          }
+                                      }
+                                      readyImage?.let { saveRawDngImage(it, result) }
+                                  }
+                                  updatePreview()
+                              }
+                          },
+                          backgroundHandler
+                      )
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "فشل الالتقاط: ${e.message}", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun saveRawDngImage(image: Image, result: TotalCaptureResult) {
+                  val chars = activeCharacteristics ?: run {
+                      image.close()
+                      return
+                  }
+                  var dngCreator: DngCreator? = null
+                  try {
+                      dngCreator = DngCreator(chars, result).apply {
+                          setOrientation(getExifOrientation())
+                      }
+                      val fileName = "S25_RAW_${System.currentTimeMillis()}.dng"
+
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          val values = ContentValues().apply {
+                              put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                              put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
+                              put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/S25UltraCam")
+                          }
+                          val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                          if (uri != null) {
+                              contentResolver.openOutputStream(uri)?.use { out -> dngCreator.writeImage(out, image) }
+                              lastSavedUri = uri
+                          }
+                      } else {
+                          val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "S25UltraCam")
+                          dir.mkdirs()
+                          val file = File(dir, fileName)
+                          FileOutputStream(file).use { out -> dngCreator.writeImage(out, image) }
+                          MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/x-adobe-dng"), null)
+                          lastSavedUri = Uri.fromFile(file)
+                      }
+
+                      runOnUiThread {
+                          Toast.makeText(this, "تم حفظ صورة RAW خام (.DNG)", Toast.LENGTH_SHORT).show()
+                      }
+                  } catch (e: Exception) {
+                      runOnUiThread {
+                          Toast.makeText(this, "خطأ في حفظ RAW: ${e.message}", Toast.LENGTH_SHORT).show()
+                      }
+                  } finally {
+                      dngCreator?.close()
+                      image.close()
+                  }
+              }
+
+              private fun saveJpegImage(image: Image) {
+                  try {
+                      val buffer = image.planes[0].buffer
+                      var bytes = ByteArray(buffer.remaining())
+                      buffer.get(bytes)
+
+                      // إذا كان الزوم يتجاوز أقصى زوم بصري/رقمي للمستشعر، نقتص الجزء المحدد بدقة
+                      if (currentZoom > maxHardwareZoom) {
+                          val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                          if (bmp != null) {
+                              val extraZoom = currentZoom / maxHardwareZoom
+                              val cropW = (bmp.width / extraZoom).toInt().coerceIn(10, bmp.width)
+                              val cropH = (bmp.height / extraZoom).toInt().coerceIn(10, bmp.height)
+                              val left = ((bmp.width - cropW) / 2).coerceIn(0, bmp.width - cropW)
+                              val top = ((bmp.height - cropH) / 2).coerceIn(0, bmp.height - cropH)
+                              val cropped = Bitmap.createBitmap(bmp, left, top, cropW, cropH)
+                              val outStream = ByteArrayOutputStream()
+                              cropped.compress(Bitmap.CompressFormat.JPEG, 100, outStream)
+                              bytes = outStream.toByteArray()
+                          }
+                      }
+
+                      val fileName = "S25_IMG_${System.currentTimeMillis()}.jpg"
+                      val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          val values = ContentValues().apply {
+                              put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                              put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                              put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/S25UltraCam")
+                          }
+                          val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                          if (uri != null) {
+                              contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                              lastSavedUri = uri
+                          }
+                      } else {
+                          val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "S25UltraCam")
+                          dir.mkdirs()
+                          val file = File(dir, fileName)
+                          FileOutputStream(file).use { it.write(bytes) }
+                          MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("image/jpeg"), null)
+                          lastSavedUri = Uri.fromFile(file)
+                      }
+
+                      runOnUiThread {
+                          if (thumb != null) ivGalleryThumb.setImageBitmap(thumb)
+                          Toast.makeText(this, "تم حفظ الصورة بأعلى جودة", Toast.LENGTH_SHORT).show()
+                      }
+                  } finally {
+                      image.close()
+                  }
+              }
+
+              private fun startVideoRecording() {
+                  val device = cameraDevice ?: return
+                  val texture = textureView.surfaceTexture ?: return
+                  val lens = selectedLens ?: return
+
+                  try {
+                      captureSession?.close()
+                      captureSession = null
+
+                      tempVideoFile = File(cacheDir, "VID_${System.currentTimeMillis()}.mp4")
+                      mediaRecorder = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                          MediaRecorder(this)
+                      } else {
+                          @Suppress("DEPRECATION")
+                          MediaRecorder()
+                      }).apply {
+                          setAudioSource(MediaRecorder.AudioSource.MIC)
+                          setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                          setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                          setOutputFile(tempVideoFile!!.absolutePath)
+                          setVideoEncodingBitRate(20_000_000)
+                          setVideoFrameRate(30)
+                          setVideoSize(videoSize.width, videoSize.height)
+                          setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                          setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                          setOrientationHint(getJpegOrientation())
+                          prepare()
+                      }
+
+                      texture.setDefaultBufferSize(previewSize.width, previewSize.height)
+                      val previewSurface = Surface(texture)
+                      val recorderSurface = mediaRecorder!!.surface
+
+                      previewRequestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                          addTarget(previewSurface)
+                          addTarget(recorderSurface)
+                      }
+
+                      val callback = object : CameraCaptureSession.StateCallback() {
+                          override fun onConfigured(session: CameraCaptureSession) {
+                              captureSession = session
+                              updatePreview()
+                              mediaRecorder?.start()
+                              runOnUiThread {
+                                  isRecordingVideo = true
+                                  recordingStartMs = SystemClock.elapsedRealtime()
+                                  tvRecTimer.visibility = View.VISIBLE
+                                  mainHandler.post(timerRunnable)
+                                  updateShutterAppearance()
+                              }
+                          }
+                          override fun onConfigureFailed(session: CameraCaptureSession) {
+                              runOnUiThread {
+                                  Toast.makeText(this@MainActivity, "فشل بدء الفيديو", Toast.LENGTH_SHORT).show()
+                              }
+                          }
+                      }
+
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && lens.physicalId != null) {
+                          val out1 = OutputConfiguration(previewSurface).apply { setPhysicalCameraId(lens.physicalId) }
+                          val out2 = OutputConfiguration(recorderSurface).apply { setPhysicalCameraId(lens.physicalId) }
+                          val config = SessionConfiguration(
+                              SessionConfiguration.SESSION_REGULAR,
+                              listOf(out1, out2),
+                              Executors.newSingleThreadExecutor(),
+                              callback
+                          )
+                          device.createCaptureSession(config)
+                      } else {
+                          @Suppress("DEPRECATION")
+                          device.createCaptureSession(listOf(previewSurface, recorderSurface), callback, backgroundHandler)
+                      }
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "خطأ في تسجيل الفيديو: ${e.message}", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun stopVideoRecording() {
+                  isRecordingVideo = false
+                  mainHandler.removeCallbacks(timerRunnable)
+                  tvRecTimer.visibility = View.GONE
+                  updateShutterAppearance()
+
+                  try {
+                      mediaRecorder?.stop()
+                      mediaRecorder?.reset()
+                      mediaRecorder?.release()
+                      mediaRecorder = null
+
+                      tempVideoFile?.let { file ->
+                          if (file.exists() && file.length() > 0) {
+                              val fileName = "S25_VID_${System.currentTimeMillis()}.mp4"
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                  val values = ContentValues().apply {
+                                      put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                                      put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                                      put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/S25UltraCam")
+                                  }
+                                  val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                                  if (uri != null) {
+                                      contentResolver.openOutputStream(uri)?.use { out ->
+                                          FileInputStream(file).use { input -> input.copyTo(out) }
+                                      }
+                                      lastSavedUri = uri
+                                  }
+                              } else {
+                                  val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "S25UltraCam")
+                                  dir.mkdirs()
+                                  val dest = File(dir, fileName)
+                                  file.copyTo(dest, overwrite = true)
+                                  MediaScannerConnection.scanFile(this, arrayOf(dest.absolutePath), arrayOf("video/mp4"), null)
+                                  lastSavedUri = Uri.fromFile(dest)
+                              }
+                              file.delete()
+                              Toast.makeText(this, "تم حفظ الفيديو في المعرض", Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  } catch (_: Exception) {
+                  }
+
+                  selectedLens?.let { createLockedPreviewSession(it.physicalId) }
+              }
+
+              private fun getJpegOrientation(): Int {
+                  val chars = activeCharacteristics ?: return 90
+                  val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                  val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                  return if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                      sensorOrientation % 360
+                  } else {
+                      (sensorOrientation + 360) % 360
+                  }
+              }
+
+              private fun getExifOrientation(): Int {
+                  return when (getJpegOrientation()) {
+                      90 -> ExifInterface.ORIENTATION_ROTATE_90
+                      180 -> ExifInterface.ORIENTATION_ROTATE_180
+                      270 -> ExifInterface.ORIENTATION_ROTATE_270
+                      else -> ExifInterface.ORIENTATION_NORMAL
+                  }
+              }
+
+              private fun applyLockedLensZoom(target: Float) {
+                  val clamped = target.coerceIn(1.0f, maxVirtualZoom)
+                  currentZoom = clamped
+                  tvZoomRatio.text = String.format("%.1fx", clamped)
+                  zoomSeekBar.progress = (((clamped - 1.0f) / (maxVirtualZoom - 1.0f)) * 1000).toInt().coerceIn(0, 1000)
+
+                  // إذا كان هناك عنصر مقفول، نحافظ على تمركز الزوم عليه
+                  if (isFocusLocked) {
+                      zoomCenterX = trackedTargetNormX
+                      zoomCenterY = trackedTargetNormY
+                  }
+                  applyMainZoomAndPanTransform()
+              }
+
+              // التحريك باللمس داخل مستطيل البريفيو الصغير أعلى اليسار
+              @SuppressLint("ClickableViewAccessibility")
+              private fun setupMiniMapTouch() {
+                  miniMapContainer.setOnTouchListener { _, event ->
+                      val mapW = miniMapTextureView.width.toFloat()
+                      val mapH = miniMapTextureView.height.toFloat()
+                      if (mapW > 0f && mapH > 0f && currentZoom > 1.01f) {
+                          zoomCenterX = (event.x / mapW).coerceIn(0f, 1f)
+                          zoomCenterY = (event.y / mapH).coerceIn(0f, 1f)
+                          applyMainZoomAndPanTransform()
+                      }
+                      true
+                  }
+              }
+
+              @SuppressLint("ClickableViewAccessibility")
+              private fun setupGesturesAndTapLock() {
+                  val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+
+                  scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                      override fun onScale(detector: ScaleGestureDetector): Boolean {
+                          applyLockedLensZoom(currentZoom * detector.scaleFactor)
+                          return true
+                      }
+                  })
+
+                  textureView.setOnTouchListener { _, event ->
+                      scaleDetector.onTouchEvent(event)
+                      if (scaleDetector.isInProgress) return@setOnTouchListener true
+
+                      when (event.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              downX = event.x
+                              downY = event.y
+                              lastPanX = event.x
+                              lastPanY = event.y
+                              isDraggingPan = false
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              if (currentZoom > 1.05f && !isFocusLocked) {
+                                  val dxTotal = event.x - downX
+                                  val dyTotal = event.y - downY
+                                  if (hypot(dxTotal.toDouble(), dyTotal.toDouble()) > touchSlop) {
+                                      isDraggingPan = true
+                                      val dx = event.x - lastPanX
+                                      val dy = event.y - lastPanY
+                                      zoomCenterX -= dx / (textureView.width * currentZoom)
+                                      zoomCenterY -= dy / (textureView.height * currentZoom)
+                                      applyMainZoomAndPanTransform()
+                                  }
+                              }
+                              lastPanX = event.x
+                              lastPanY = event.y
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              if (!isDraggingPan) {
+                                  if (isFocusLocked) {
+                                      unlockFocus()
+                                  } else {
+                                      lockAndTrackObjectAtScreenPoint(event.x, event.y)
+                                  }
+                              }
+                          }
+                      }
+                      true
+                  }
+
+                  focusLockBox.setOnClickListener { unlockFocus() }
+              }
+
+              // تحويل إحداثيات اللمس على الشاشة المكبّرة إلى إحداثيات الصورة الكاملة (0..1) وقفل وتتبع العنصر
+              private fun lockAndTrackObjectAtScreenPoint(screenX: Float, screenY: Float) {
+                  val viewW = textureView.width.toFloat()
+                  val viewH = textureView.height.toFloat()
+                  if (viewW <= 0f || viewH <= 0f) return
+
+                  // إحداثيات العنصر داخل الصورة الكاملة 1.0x
+                  trackedTargetNormX = (zoomCenterX + ((screenX - viewW / 2f) / (viewW * currentZoom))).coerceIn(0.06f, 0.94f)
+                  trackedTargetNormY = (zoomCenterY + ((screenY - viewH / 2f) / (viewH * currentZoom))).coerceIn(0.06f, 0.94f)
+
+                  isFocusLocked = true
+                  isManualFocus = false
+                  tabFocus.text = "TRACK\nLOCK"
+                  tabFocus.setTextColor(Color.parseColor("#FFD600"))
+
+                  // التقاط بصمة العنصر من الفريم الكامل لبدء التتبع البصري
+                  captureFullFrameGray()?.let { fullGray ->
+                      val cx = (trackedTargetNormX * trackW).toInt().coerceIn(patchRadius, trackW - patchRadius - 1)
+                      val cy = (trackedTargetNormY * trackH).toInt().coerceIn(patchRadius, trackH - patchRadius - 1)
+                      targetTemplateGray = extractPatch(fullGray, cx, cy)
+                  }
+
+                  updateTrackingReticlePositions()
+                  applyCameraAfLockToNormPoint(trackedTargetNormX, trackedTargetNormY, triggerStart = true)
+
+                  mainHandler.removeCallbacks(objectTrackerRunnable)
+                  mainHandler.postDelayed(objectTrackerRunnable, 55)
+                  Toast.makeText(this, "تم قفل وتتبع العنصر 🔒 (اضغط عليه لفك القفل)", Toast.LENGTH_SHORT).show()
+              }
+
+              private fun captureFullFrameGray(): IntArray? {
+                  val sourceView = if (miniMapTextureView.isAvailable) miniMapTextureView else textureView
+                  val bmp = sourceView.getBitmap(trackW, trackH) ?: return null
+                  val pixels = IntArray(trackW * trackH)
+                  bmp.getPixels(pixels, 0, trackW, 0, 0, trackW, trackH)
+                  bmp.recycle()
+                  val gray = IntArray(trackW * trackH)
+                  for (i in pixels.indices) {
+                      val c = pixels[i]
+                      gray[i] = (((c shr 16) and 0xFF) * 30 + ((c shr 8) and 0xFF) * 59 + (c and 0xFF) * 11) / 100
+                  }
+                  return gray
+              }
+
+              private fun extractPatch(gray: IntArray, cx: Int, cy: Int): IntArray {
+                  val size = patchRadius * 2 + 1
+                  val patch = IntArray(size * size)
+                  var idx = 0
+                  for (dy in -patchRadius..patchRadius) {
+                      val rowOffset = (cy + dy) * trackW
+                      for (dx in -patchRadius..patchRadius) {
+                          patch[idx++] = gray[rowOffset + (cx + dx)]
+                      }
+                  }
+                  return patch
+              }
+
+              // تتبع العنصر المقفول في الصورة الكاملة وتحريك نافذة الزوم والمربع الأبيض معه
+              private fun trackLockedObjectInFullFrame() {
+                  val template = targetTemplateGray ?: return
+                  isTrackingFrameBusy = true
+
+                  val fullGray = captureFullFrameGray()
+                  if (fullGray == null) {
+                      isTrackingFrameBusy = false
+                      return
+                  }
+
+                  val prevX = (trackedTargetNormX * trackW).toInt().coerceIn(patchRadius, trackW - patchRadius - 1)
+                  val prevY = (trackedTargetNormY * trackH).toInt().coerceIn(patchRadius, trackH - patchRadius - 1)
+                  val searchRadius = 22
+
+                  val minX = (prevX - searchRadius).coerceAtLeast(patchRadius)
+                  val maxX = (prevX + searchRadius).coerceAtMost(trackW - patchRadius - 1)
+                  val minY = (prevY - searchRadius).coerceAtLeast(patchRadius)
+                  val maxY = (prevY + searchRadius).coerceAtMost(trackH - patchRadius - 1)
+
+                  var bestX = prevX
+                  var bestY = prevY
+                  var bestSad = Int.MAX_VALUE
+
+                  for (sy in minY..maxY) {
+                      for (sx in minX..maxX) {
+                          var sad = 0
+                          var tIdx = 0
+                          for (dy in -patchRadius..patchRadius) {
+                              val rowOffset = (sy + dy) * trackW
+                              for (dx in -patchRadius..patchRadius) {
+                                  sad += abs(fullGray[rowOffset + (sx + dx)] - template[tIdx++])
+                              }
+                              if (sad >= bestSad) break
+                          }
+                          if (sad < bestSad) {
+                              bestSad = sad
+                              bestX = sx
+                              bestY = sy
+                          }
+                      }
+                  }
+
+                  val patchPixels = (patchRadius * 2 + 1) * (patchRadius * 2 + 1)
+                  val avgDiff = bestSad / patchPixels
+                  if (avgDiff < 42) {
+                      trackedTargetNormX = (bestX.toFloat() / trackW).coerceIn(0.05f, 0.95f)
+                      trackedTargetNormY = (bestY.toFloat() / trackH).coerceIn(0.05f, 0.95f)
+
+                      // تحديث تدريجي للبصمة للتكيف مع تغير الزاوية أو الإضاءة
+                      val currentPatch = extractPatch(fullGray, bestX, bestY)
+                      for (i in template.indices) {
+                          template[i] = (template[i] * 85 + currentPatch[i] * 15) / 100
+                      }
+
+                      // إذا كنا عاملين زوم، نافذة الزوم والمربع الأبيض في البريفيو الصغير يتتبعان العنصر تلقائياً
+                      if (currentZoom > 1.05f) {
+                          zoomCenterX += (trackedTargetNormX - zoomCenterX) * 0.45f
+                          zoomCenterY += (trackedTargetNormY - zoomCenterY) * 0.45f
+                          applyMainZoomAndPanTransform()
+                      } else {
+                          updateTrackingReticlePositions()
+                      }
+
+                      val now = SystemClock.elapsedRealtime()
+                      if (now - lastAfUpdateMs > 350) {
+                          lastAfUpdateMs = now
+                          applyCameraAfLockToNormPoint(trackedTargetNormX, trackedTargetNormY, triggerStart = false)
+                      }
+                  }
+
+                  isTrackingFrameBusy = false
+              }
+
+              private fun updateTrackingReticlePositions() {
+                  if (!isFocusLocked) {
+                      focusLockBox.visibility = View.GONE
+                      miniMapTargetDot.visibility = View.GONE
+                      return
+                  }
+
+                  val viewW = textureView.width.toFloat()
+                  val viewH = textureView.height.toFloat()
+                  if (viewW > 0f && viewH > 0f) {
+                      val screenX = (viewW / 2f) + (trackedTargetNormX - zoomCenterX) * viewW * currentZoom
+                      val screenY = (viewH / 2f) + (trackedTargetNormY - zoomCenterY) * viewH * currentZoom
+                      focusLockBox.x = screenX - (focusLockBox.width / 2f)
+                      focusLockBox.y = screenY - (focusLockBox.height / 2f)
+                      focusLockBox.visibility = View.VISIBLE
+                  }
+
+                  val mapW = miniMapTextureView.width.toFloat()
+                  val mapH = miniMapTextureView.height.toFloat()
+                  if (mapW > 0f && mapH > 0f) {
+                      miniMapTargetDot.x = (trackedTargetNormX * mapW) - (miniMapTargetDot.width / 2f)
+                      miniMapTargetDot.y = (trackedTargetNormY * mapH) - (miniMapTargetDot.height / 2f)
+                      miniMapTargetDot.visibility = View.VISIBLE
+                  }
+              }
+
+              private fun applyCameraAfLockToNormPoint(normScreenX: Float, normScreenY: Float, triggerStart: Boolean) {
+                  val activeArray = activeCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+                  val session = captureSession ?: return
+                  val builder = previewRequestBuilder ?: return
+
+                  val sensorX = (normScreenY * activeArray.width()).toInt()
+                  val sensorY = ((1f - normScreenX) * activeArray.height()).toInt()
+                  val halfSize = 140
+
+                  val rect = Rect(
+                      (sensorX - halfSize).coerceAtLeast(0),
+                      (sensorY - halfSize).coerceAtLeast(0),
+                      (sensorX + halfSize).coerceAtMost(activeArray.width()),
+                      (sensorY + halfSize).coerceAtMost(activeArray.height())
+                  )
+
+                  lockedMeteringRect = MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX)
+
+                  try {
+                      applyAllCameraParameters(builder, isCapture = false)
+                      if (triggerStart) {
+                          builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                          session.capture(builder.build(), null, backgroundHandler)
+                          builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                      }
+                      updatePreview()
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun unlockFocus() {
+                  isFocusLocked = false
+                  targetTemplateGray = null
+                  lockedMeteringRect = null
+                  mainHandler.removeCallbacks(objectTrackerRunnable)
+                  focusLockBox.visibility = View.GONE
+                  miniMapTargetDot.visibility = View.GONE
+
+                  if (!isManualFocus) {
+                      tabFocus.text = "FOCUS\nAF"
+                      tabFocus.setTextColor(Color.WHITE)
+                  }
+                  val session = captureSession ?: return
+                  val builder = previewRequestBuilder ?: return
+                  try {
+                      builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                      session.capture(builder.build(), null, backgroundHandler)
+                      builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                      updatePreview()
+                  } catch (_: Exception) {
+                  }
+              }
+
+              private fun selectProParam(param: ProParam) {
+                  if (activeProParam == param) {
+                      activeProParam = ProParam.NONE
+                      proSliderContainer.visibility = View.GONE
+                      return
+                  }
+                  activeProParam = param
+                  proSliderContainer.visibility = View.VISIBLE
+
+                  when (param) {
+                      ProParam.ISO -> {
+                          proSeekBar.max = 100
+                          proSeekBar.progress = (((manualIso - minIso).toFloat() / (maxIso - minIso)) * 100).toInt().coerceIn(0, 100)
+                          tvProValue.text = if (isManualIso) "$manualIso" else "AUTO"
+                      }
+                      ProParam.SPEED -> {
+                          proSeekBar.max = 100
+                          proSeekBar.progress = 30
+                          tvProValue.text = if (isManualSpeed) formatShutter(manualShutterNs) else "AUTO"
+                      }
+                      ProParam.EV -> {
+                          proSeekBar.max = (maxEvIndex - minEvIndex).coerceAtLeast(1)
+                          proSeekBar.progress = (currentEvIndex - minEvIndex).coerceIn(0, proSeekBar.max)
+                          val step = activeCharacteristics?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0.5f
+                          tvProValue.text = String.format("%+.1f EV", currentEvIndex * step)
+                      }
+                      ProParam.FOCUS -> {
+                          proSeekBar.max = 100
+                          proSeekBar.progress = if (minFocusDistance > 0f) ((manualFocusDistance / minFocusDistance) * 100).toInt() else 0
+                          tvProValue.text = if (isManualFocus) String.format("%.2f", manualFocusDistance) else "AF"
+                      }
+                      ProParam.WB -> {
+                          proSeekBar.max = wbModes.size - 1
+                          proSeekBar.progress = wbIndex
+                          tvProValue.text = wbLabels[wbIndex]
+                      }
+                      ProParam.NONE -> proSliderContainer.visibility = View.GONE
+                  }
+              }
+
+              private fun formatShutter(ns: Long): String {
+                  val sec = ns / 1_000_000_000.0
+                  return if (sec >= 1.0) String.format("%.1fs", sec) else "1/${(1.0 / sec).toInt()}s"
+              }
+
+              private fun setupControls() {
+                  btnFormat.setOnClickListener {
+                      if (!isRawSupported) {
+                          Toast.makeText(this, "هذه العدسة تدعم JPEG فقط", Toast.LENGTH_SHORT).show()
+                          return@setOnClickListener
+                      }
+                      useRawFormat = !useRawFormat
+                      btnFormat.text = if (useRawFormat) "RAW (.DNG)" else "JPEG"
+                      btnFormat.setTextColor(if (useRawFormat) Color.parseColor("#FFD600") else Color.WHITE)
+                      selectedLens?.let { openLockedLens(it) }
+                  }
+
+                  btnFlash.setOnClickListener {
+                      if (!hasFlash) {
+                          Toast.makeText(this, "هذه العدسة لا تدعم الفلاش", Toast.LENGTH_SHORT).show()
+                          return@setOnClickListener
+                      }
+                      flashMode = (flashMode + 1) % 3
+                      btnFlash.text = when (flashMode) {
+                          0 -> "⚡ إيقاف"
+                          1 -> "⚡ تشغيل"
+                          else -> "🔦 كشاف"
+                      }
+                      updatePreview()
+                  }
+
+                  btnGrid.setOnClickListener {
+                      val visible = gridOverlay.visibility == View.VISIBLE
+                      gridOverlay.visibility = if (visible) View.GONE else View.VISIBLE
+                      btnGrid.setTextColor(if (!visible) Color.parseColor("#FFD600") else Color.parseColor("#CCCCCC"))
+                  }
+
+                  zoomSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                          if (!fromUser) return
+                          val target = 1.0f + (progress / 1000f) * (maxVirtualZoom - 1.0f)
+                          applyLockedLensZoom(target)
+                      }
+                      override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                      override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                  })
+
+                  findViewById<TextView>(R.id.btnZoomIn).setOnClickListener {
+                      applyLockedLensZoom(currentZoom + if (currentZoom < 10f) 1.0f else 5.0f)
+                  }
+                  findViewById<TextView>(R.id.btnZoomOut).setOnClickListener {
+                      applyLockedLensZoom(currentZoom - if (currentZoom <= 10f) 1.0f else 5.0f)
+                  }
+
+                  tabIso.setOnClickListener { selectProParam(ProParam.ISO) }
+                  tabSpeed.setOnClickListener { selectProParam(ProParam.SPEED) }
+                  tabEv.setOnClickListener { selectProParam(ProParam.EV) }
+                  tabFocus.setOnClickListener { selectProParam(ProParam.FOCUS) }
+                  tabWb.setOnClickListener { selectProParam(ProParam.WB) }
+
+                  btnProAuto.setOnClickListener {
+                      when (activeProParam) {
+                          ProParam.ISO -> {
+                              isManualIso = false
+                              tabIso.text = "ISO\nAUTO"
+                              tabIso.setTextColor(Color.WHITE)
+                              tvProValue.text = "AUTO"
+                          }
+                          ProParam.SPEED -> {
+                              isManualSpeed = false
+                              tabSpeed.text = "SPEED\nAUTO"
+                              tabSpeed.setTextColor(Color.WHITE)
+                              tvProValue.text = "AUTO"
+                          }
+                          ProParam.EV -> {
+                              currentEvIndex = 0
+                              tabEv.text = "EV\n0.0"
+                              tabEv.setTextColor(Color.WHITE)
+                              tvProValue.text = "0.0 EV"
+                          }
+                          ProParam.FOCUS -> {
+                              isManualFocus = false
+                              unlockFocus()
+                              tvProValue.text = "AF"
+                          }
+                          ProParam.WB -> {
+                              wbIndex = 0
+                              tabWb.text = "WB\nAUTO"
+                              tabWb.setTextColor(Color.WHITE)
+                              tvProValue.text = "AUTO"
+                          }
+                          ProParam.NONE -> {}
+                      }
+                      updatePreview()
+                  }
+
+                  proSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                          if (!fromUser) return
+                          when (activeProParam) {
+                              ProParam.ISO -> {
+                                  isManualIso = true
+                                  manualIso = minIso + ((progress / 100f) * (maxIso - minIso)).toInt()
+                                  tabIso.text = "ISO\n$manualIso"
+                                  tabIso.setTextColor(Color.parseColor("#FFD600"))
+                                  tvProValue.text = "$manualIso"
+                              }
+                              ProParam.SPEED -> {
+                                  isManualSpeed = true
+                                  val ratio = progress / 100.0
+                                  manualShutterNs = (minShutterNs + (ratio * ratio) * (maxShutterNs - minShutterNs)).toLong()
+                                  val label = formatShutter(manualShutterNs)
+                                  tabSpeed.text = "SPEED\n$label"
+                                  tabSpeed.setTextColor(Color.parseColor("#FFD600"))
+                                  tvProValue.text = label
+                              }
+                              ProParam.EV -> {
+                                  currentEvIndex = progress + minEvIndex
+                                  val step = activeCharacteristics?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0.5f
+                                  val txt = String.format("%+.1f", currentEvIndex * step)
+                                  tabEv.text = "EV\n$txt"
+                                  tabEv.setTextColor(if (currentEvIndex == 0) Color.WHITE else Color.parseColor("#FFD600"))
+                                  tvProValue.text = "$txt EV"
+                              }
+                              ProParam.FOCUS -> {
+                                  if (minFocusDistance > 0f) {
+                                      isManualFocus = true
+                                      unlockFocus()
+                                      manualFocusDistance = (progress / 100f) * minFocusDistance
+                                      tabFocus.text = "FOCUS\nMF"
+                                      tabFocus.setTextColor(Color.parseColor("#FFD600"))
+                                      tvProValue.text = String.format("%.2f", manualFocusDistance)
+                                  }
+                              }
+                              ProParam.WB -> {
+                                  wbIndex = progress.coerceIn(0, wbModes.size - 1)
+                                  tabWb.text = "WB\n${wbLabels[wbIndex]}"
+                                  tabWb.setTextColor(if (wbIndex == 0) Color.WHITE else Color.parseColor("#FFD600"))
+                                  tvProValue.text = wbLabels[wbIndex]
+                              }
+                              ProParam.NONE -> {}
+                          }
+                          updatePreview()
+                      }
+                      override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                      override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                  })
+
+                  modePhoto.setOnClickListener { switchCameraMode(CameraMode.PHOTO) }
+                  modeProRaw.setOnClickListener { switchCameraMode(CameraMode.PRO_RAW) }
+                  modeVideo.setOnClickListener { switchCameraMode(CameraMode.VIDEO) }
+
+                  btnShutterOuter.setOnClickListener {
+                      if (currentMode == CameraMode.VIDEO) {
+                          if (isRecordingVideo) stopVideoRecording() else startVideoRecording()
+                      } else {
+                          captureStillPicture()
+                      }
+                  }
+
+                  ivGalleryThumb.setOnClickListener {
+                      val intent = if (lastSavedUri != null) {
+                          Intent(Intent.ACTION_VIEW, lastSavedUri).apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                      } else {
+                          Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                      }
+                      try { startActivity(intent) } catch (_: Exception) {}
+                  }
+
+                  btnReset.setOnClickListener {
+                      zoomCenterX = 0.5f
+                      zoomCenterY = 0.5f
+                      applyLockedLensZoom(1.0f)
+                  }
+              }
+
+              private fun switchCameraMode(newMode: CameraMode) {
+                  if (isRecordingVideo) stopVideoRecording()
+                  currentMode = newMode
+
+                  modePhoto.setTextColor(if (newMode == CameraMode.PHOTO) Color.parseColor("#FFD600") else Color.parseColor("#AAAAAA"))
+                  modeProRaw.setTextColor(if (newMode == CameraMode.PRO_RAW) Color.parseColor("#FFD600") else Color.parseColor("#AAAAAA"))
+                  modeVideo.setTextColor(if (newMode == CameraMode.VIDEO) Color.parseColor("#FFD600") else Color.parseColor("#AAAAAA"))
+
+                  updateShutterAppearance()
+
+                  if (newMode == CameraMode.PRO_RAW && isRawSupported && !useRawFormat) {
+                      useRawFormat = true
+                      selectedLens?.let { openLockedLens(it) }
+                  } else if (newMode == CameraMode.PHOTO && useRawFormat) {
+                      useRawFormat = false
+                      selectedLens?.let { openLockedLens(it) }
+                  }
+              }
+
+              private fun closeCamera() {
+                  try {
+                      captureSession?.close()
+                      captureSession = null
+                      cameraDevice?.close()
+                      cameraDevice = null
+                      imageReader?.close()
+                      imageReader = null
+                      synchronized(captureLock) {
+                          pendingRawImage?.close()
+                          pendingRawImage = null
+                          pendingCaptureResult = null
+                      }
+                  } catch (_: Exception) {
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: S25UltraCam-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
